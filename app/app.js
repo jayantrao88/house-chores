@@ -255,7 +255,7 @@ function settingsView() {
   <div class="field"><span>Notifications</span><b>${perm === "granted" ? "On" : perm === "denied" ? "Blocked in iPhone Settings" : perm === "unsupported" ? "Not available here" : "Off"}</b></div>
   <div class="toolbar">
     <button class="primary" data-action="enable-push" ${perm === "unsupported" ? "disabled" : ""}>Turn on reminders</button>
-    <button data-action="test-push" ${perm !== "granted" ? "disabled" : ""}>Test notification</button>
+    <button data-action="test-push" ${perm === "unsupported" ? "disabled" : ""}>Test notification</button>
   </div>
   <label>Morning summary at</label><input id="set-morning" type="time" value="${esc(me.morning)}" />
   <label>Evening nudge at</label><input id="set-evening" type="time" value="${esc(me.evening)}" />
@@ -470,8 +470,9 @@ const actions = {
   },
   "enable-push": enablePush,
   "test-push": async () => {
+    if (Notification.permission !== "granted") return alert('Tap "Turn on reminders" first.');
     const reg = await navigator.serviceWorker.ready;
-    reg.showNotification("House chores", { body: "Notifications are working on this phone.", icon: "icons/icon-192.png" });
+    await reg.showNotification("House chores", { body: "Notifications are working on this phone.", icon: "icons/icon-192.png" });
   },
   "save-times": async () => {
     const morning = val("set-morning");
@@ -533,6 +534,7 @@ async function enablePush() {
     updateJSON("subscriptions.json", [], (arr) => [...arr.filter((s) => s.endpoint !== json.endpoint), { name: S.me, endpoint: json.endpoint, keys: json.keys, added: new Date().toISOString() }], `${S.me}: enable reminders`),
   );
   alert("Reminders are on for this phone.");
+  render();
 }
 
 if ("serviceWorker" in navigator) navigator.serviceWorker.register("sw.js");
