@@ -21,6 +21,11 @@ jobs:
       url: ${{ steps.deployment.outputs.page_url }}
     steps:
       - uses: actions/checkout@v4
+      - name: Stamp file versions so phones fetch fresh copies
+        run: |
+          V=${GITHUB_SHA::7}
+          sed -i "s#href=\"style.css\"#href=\"style.css?v=$V\"#; s#src=\"app.js\"#src=\"app.js?v=$V\"#" app/index.html
+          sed -i "s#from \"\./\([a-z]*\)\.js\"#from \"./\1.js?v=$V\"#" app/*.js
       - uses: actions/configure-pages@v5
       - uses: actions/upload-pages-artifact@v3
         with:
