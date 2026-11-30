@@ -13,9 +13,75 @@ const S = {
   loading: true,
   error: null,
   modal: null,
+  taskFreq: localStorage.getItem("taskFreq") || "all",
+  taskOwner: localStorage.getItem("taskOwner") || "all",
 };
 const root = document.getElementById("root");
 let charts = [];
+
+const ROOM_ICON = { Kitchen: "🍳", "Living room": "🛋️", "Office room": "💻", Bedrooms: "🛏️", Bathrooms: "🛁", "Balcony and utility": "🌿", "Whole house": "🏠" };
+const roomIcon = (room) => ROOM_ICON[room] || "🧹";
+const CHEERS = ["Nice one!", "Sparkling ✨", "Look at you go!", "One less thing 🙌", "The house says thanks 🏡", "Crushed it 💪", "Smooth 😎", "Gold star ⭐", "Tidy work!", "On a roll 🎯"];
+const pick = (arr) => arr[Math.floor(Math.random() * arr.length)];
+const greeting = () => {
+  const h = new Date().getHours();
+  return h < 12 ? "Good morning" : h < 17 ? "Good afternoon" : "Good evening";
+};
+
+// Consecutive days (ending today, or yesterday if today isn't finished yet) on which
+// every daily task owned by `person` was completed.
+function streak(person) {
+  const daily = S.tasks.filter((t) => t.active && t.every_days === 1 && t.owner === person).map((t) => t.id);
+  if (!daily.length) return 0;
+  const doneOn = {};
+  for (const c of S.completions) (doneOn[localDate(c.done_at)] ||= new Set()).add(c.task_id);
+  const full = (d) => daily.every((id) => doneOn[d]?.has(id));
+  let d = today();
+  if (!full(d)) d = addDays(d, -1);
+  let n = 0;
+  while (n < 366 && full(d)) {
+    n++;
+    d = addDays(d, -1);
+  }
+  return n;
+}
+
+function weekMinutes() {
+  const d = new Date();
+  d.setDate(d.getDate() - ((d.getDay() + 6) % 7));
+  const monday = toStr(d);
+  const out = Object.fromEntries(PEOPLE.map((p) => [p, 0]));
+  for (const c of S.completions) {
+    if (localDate(c.done_at) < monday || !(c.done_by in out)) continue;
+    out[c.done_by] += c.minutes ?? S.tasks.find((t) => t.id === c.task_id)?.est_minutes ?? 0;
+  }
+  return out;
+}
+
+function toast(text) {
+  document.querySelector(".toast")?.remove();
+  const el = document.createElement("div");
+  el.className = "toast";
+  el.textContent = text;
+  document.body.appendChild(el);
+  setTimeout(() => el.remove(), 2600);
+}
+
+function confetti(big) {
+  const colors = ["#2f6fde", "#d9822b", "#3a9a5b", "#e5b800", "#d14d72", "#8a63d2"];
+  const n = big ? 90 : 36;
+  for (let i = 0; i < n; i++) {
+    const p = document.createElement("i");
+    p.className = "confetti";
+    p.style.left = `${Math.random() * 100}vw`;
+    p.style.background = colors[i % colors.length];
+    p.style.animationDelay = `${Math.random() * 0.25}s`;
+    p.style.animationDuration = `${1.1 + Math.random() * 0.9}s`;
+    p.style.transform = `rotate(${Math.random() * 360}deg)`;
+    document.body.appendChild(p);
+    setTimeout(() => p.remove(), 2400);
+  }
+}
 
 const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c]);
 const localDate = (iso) => toStr(new Date(iso));
@@ -79,6 +145,7 @@ function taskCard(row, { showOwner }) {
   else when = `<span class="muted">Not started</span>`;
   return `
   <div class="card">
+    <div class="icon">${roomIcon(t.room)}</div>
     <div class="card-main">
       <div class="title">${esc(t.name)}</div>
       <div class="meta">${esc(t.room)} · ${freqLabel(t.every_days)} · ~${fmtMins(t.est_minutes)}${showOwner ? ` · ${esc(t.owner)}` : ""}</div>
@@ -107,18 +174,31 @@ function todayView() {
   const section = (title, list, opts = {}) =>
     list.length ? `<h2>${title} <span class="count">${list.length}</span></h2>${list.map((r) => taskCard(r, { showOwner })).join("")}` : (opts.empty ?? "");
 
+  const open = overdue.length + due.length;
+  const pct = doneToday.length + open ? Math.round((100 * doneToday.length) / (doneToday.length + open)) : 100;
+  const myStreak = streak(S.me);
+  const week = weekMinutes();
+  const weekMax = Math.max(1, ...Object.values(week));
+  const allClear = open === 0 && doneToday.length > 0;
+
   return `
+  <div class="greet">
+    <div>${greeting()}, <b>${esc(S.me)}</b> 👋</div>
+    ${myStreak ? `<span class="streak" title="Days in a row with all your daily tasks done">🔥 ${myStreak}-day streak</span>` : ""}
+  </div>
   <div class="segmented">
     <button class="${S.scope === "mine" ? "on" : ""}" data-action="scope" data-v="mine">My tasks</button>
     <button class="${S.scope === "all" ? "on" : ""}" data-action="scope" data-v="all">Everyone</button>
   </div>
-  <div class="summary">
-    <div><b>${overdue.length + due.length}</b><span>to do today</span></div>
-    <div><b>${fmtMins(openMins)}</b><span>estimated</span></div>
-    <div><b>${doneToday.length}</b><span>done today</span></div>
+  <div class="progress-card">
+    <div class="progress-head">
+      <span>${allClear ? "All clear for today 🎉" : `${doneToday.length} done · ${open} to go`}</span>
+      <span class="muted small">${open ? `~${fmtMins(openMins)} left` : ""}</span>
+    </div>
+    <div class="progress"><div style="width:${pct}%"></div></div>
   </div>
   ${section("Overdue", overdue)}
-  ${section("Due today", due, { empty: overdue.length ? "" : `<p class="empty">Nothing due right now.</p>` })}
+  ${section("Due today", due, { empty: overdue.length || allClear ? "" : `<p class="empty">Nothing due right now. Enjoy the break ☕</p>` })}
   ${section("Coming up this week", soon)}
   ${doneToday.length ? `<h2>Done today <span class="count">${doneToday.length}</span></h2>
     ${doneToday.map((c) => `
@@ -129,22 +209,54 @@ function todayView() {
         </div>
         <button data-action="undo" data-cid="${c.id}" data-at="${c.done_at}">Undo</button>
       </div>`).join("")}` : ""}
-  ${notStarted.length ? `<details><summary>Not started yet (${notStarted.length}) – tick once, or set "last done" in Tasks</summary>${notStarted.map((r) => taskCard(r, { showOwner })).join("")}</details>` : ""}`;
+  ${notStarted.length ? `<details><summary>Not started yet (${notStarted.length}) – tick once, or set "last done" in Tasks</summary>${notStarted.map((r) => taskCard(r, { showOwner })).join("")}</details>` : ""}
+  <h2>Team this week</h2>
+  <div class="team">
+    ${PEOPLE.map((p) => `
+      <div class="team-row">
+        <span class="team-name">${esc(p)}${streak(p) ? ` <span class="small">🔥${streak(p)}</span>` : ""}</span>
+        <div class="team-bar"><div style="width:${Math.round((100 * week[p]) / weekMax)}%"></div></div>
+        <span class="team-val">${fmtMins(week[p])}</span>
+      </div>`).join("")}
+    <p class="caption">Minutes logged since Monday. Teamwork makes the house work.</p>
+  </div>`;
 }
 
 function tasksView() {
-  const active = S.tasks.filter((t) => t.active);
+  const all = S.tasks.filter((t) => t.active);
+  const freqs = FREQUENCIES.filter(([d]) => all.some((t) => t.every_days === d));
+  const owners = OWNERS.filter((o) => o !== "Unassigned" || all.some((t) => t.owner === o));
+  const active = all.filter(
+    (t) => (S.taskFreq === "all" || String(t.every_days) === S.taskFreq) && (S.taskOwner === "all" || t.owner === S.taskOwner),
+  );
   const groups = FREQUENCIES.map(([d, label]) => [label, active.filter((t) => t.every_days === d)]).filter(([, l]) => l.length);
   const other = active.filter((t) => !FREQUENCIES.some(([d]) => d === t.every_days));
   if (other.length) groups.push(["Other", other]);
+  const perWeek = active.reduce((s, t) => s + (t.est_minutes * 7) / t.every_days, 0);
+  const chip = (action, v, label, on) => `<button class="chip ${on ? "on" : ""}" data-action="${action}" data-v="${v}">${label}</button>`;
   return `
-  <div class="toolbar"><button class="primary" data-action="edit-task" data-id="">Add task</button></div>
+  <div class="chip-row">
+    ${chip("task-freq", "all", "All", S.taskFreq === "all")}
+    ${freqs.map(([d, label]) => chip("task-freq", d, label, S.taskFreq === String(d))).join("")}
+  </div>
+  <div class="chip-row">
+    ${chip("task-owner", "all", "Everyone", S.taskOwner === "all")}
+    ${owners.map((o) => chip("task-owner", o, o, S.taskOwner === o)).join("")}
+  </div>
+  <div class="toolbar between">
+    <span class="muted small">${active.length} task${active.length === 1 ? "" : "s"} · ~${fmtMins(perWeek)} a week</span>
+    <button class="primary" data-action="edit-task" data-id="">Add task</button>
+  </div>
+  ${groups.length ? "" : `<p class="empty">No tasks match these filters.</p>`}
   ${groups.map(([label, list]) => `
     <h2>${label} <span class="count">${list.length}</span></h2>
     ${list.map((t) => `
       <button class="row" data-action="edit-task" data-id="${t.id}">
-        <span class="title">${esc(t.name)}</span>
-        <span class="meta">${esc(t.owner)} · ${esc(t.room)} · ~${fmtMins(t.est_minutes)}</span>
+        <span class="icon">${roomIcon(t.room)}</span>
+        <span class="row-main">
+          <span class="title">${esc(t.name)}</span>
+          <span class="meta">${esc(t.owner)} · ${esc(t.room)} · ~${fmtMins(t.est_minutes)}</span>
+        </span>
       </button>`).join("")}`).join("")}`;
 }
 
@@ -393,6 +505,16 @@ const actions = {
     S.scope = el.dataset.v;
     render();
   },
+  "task-freq": (el) => {
+    S.taskFreq = el.dataset.v;
+    localStorage.setItem("taskFreq", S.taskFreq);
+    render();
+  },
+  "task-owner": (el) => {
+    S.taskOwner = el.dataset.v;
+    localStorage.setItem("taskOwner", S.taskOwner);
+    render();
+  },
   "trend-range": (el) => {
     S.trendDays = Number(el.dataset.v);
     render();
@@ -412,6 +534,14 @@ const actions = {
   "save-done": (el) => {
     const when = val("m-when");
     const minutes = val("m-min");
+    const task = S.tasks.find((t) => t.id === el.dataset.id);
+    const last = lastDoneMap();
+    const stillOpen = S.tasks.filter(
+      (t) => t.active && t.id !== task.id && t.owner === S.me && ["Overdue", "Due"].includes(statusOf(t, last[t.id]).status),
+    ).length;
+    const allClear = task.owner === S.me && stillOpen === 0;
+    confetti(allClear);
+    toast(allClear ? `All clear for today, ${S.me}! 🎉` : `${pick(CHEERS)} ${task.name} ✓`);
     addCompletion({
       id: crypto.randomUUID(),
       task_id: el.dataset.id,
