@@ -63,7 +63,8 @@ function setupView() {
     <label>Who are you?</label>
     <select id="setup-me">${PEOPLE.map((p) => `<option ${p === S.me ? "selected" : ""}>${p}</option>`).join("")}</select>
     <label>GitHub access token</label>
-    <input id="setup-token" type="password" autocomplete="off" placeholder="github_pat_…" />
+    <input id="setup-token" type="text" autocomplete="off" autocapitalize="off" autocorrect="off" spellcheck="false" placeholder="github_pat_…" />
+    ${S.error ? `<p class="note error">${esc(S.error)}</p>` : ""}
     <p class="muted small">Jayant creates this on GitHub (Settings → Developer settings → Fine-grained tokens) with access to the house-chores-data repo only, permission "Contents: read and write". It stays on this phone.</p>
     <button class="primary" data-action="save-setup">Continue</button>
   </section>`;
@@ -320,7 +321,7 @@ function render() {
   const views = { today: todayView, tasks: tasksView, trends: trendsView, settings: settingsView };
   root.innerHTML = `
   <header><h1>${tabs.find(([k]) => k === S.tab)[1]}</h1>${S.loading ? `<span class="muted small">Syncing…</span>` : ""}</header>
-  ${S.error ? `<p class="note error">${esc(S.error)}</p>` : ""}
+  ${S.error ? `<p class="note error">${esc(S.error)}${/token/i.test(S.error) ? ` <button class="small" data-action="reset-token">Enter token again</button>` : ""}</p>` : ""}
   <main>${S.loading && !S.tasks.length ? `<p class="empty">Loading…</p>` : views[S.tab]()}</main>
   <nav>${tabs.map(([k, label]) => `<button class="${S.tab === k ? "on" : ""}" data-action="tab" data-v="${k}">${label}</button>`).join("")}</nav>
   ${S.modal ? `<div class="backdrop" data-action="close-backdrop">${S.modal}</div>` : ""}`;
@@ -363,13 +364,26 @@ async function saveTask(task) {
 }
 
 const actions = {
-  "save-setup": () => {
-    const token = val("setup-token")?.trim();
+  "save-setup": async (el) => {
+    const token = (val("setup-token") || "").replace(/[^\x21-\x7E]/g, "");
     if (!token) return alert("Paste the GitHub access token first.");
+    el.disabled = true;
+    el.textContent = "Checking…";
+    const problem = await checkToken(token);
+    if (problem) {
+      S.error = problem;
+      return render();
+    }
     localStorage.setItem("gh_token", token);
     localStorage.setItem("me", val("setup-me"));
     S.me = val("setup-me");
+    S.error = null;
     refresh();
+  },
+  "reset-token": () => {
+    localStorage.removeItem("gh_token");
+    S.error = null;
+    render();
   },
   tab: (el) => {
     S.tab = el.dataset.v;
@@ -483,6 +497,22 @@ document.addEventListener("click", (ev) => {
   const fn = actions[el.dataset.action];
   if (fn) fn(el, ev);
 });
+
+async function checkToken(token) {
+  const { DATA_OWNER, DATA_REPO } = await import("./config.js");
+  const base = localStorage.getItem("api_base") || "https://api.github.com";
+  const h = { Authorization: `Bearer ${token}`, Accept: "application/vnd.github+json" };
+  try {
+    const r = await fetch(`${base}/repos/${DATA_OWNER}/${DATA_REPO}/contents/tasks.json`, { headers: h, cache: "no-store" });
+    if (r.ok) return null;
+    if (r.status === 401) return `GitHub says this token isn't valid (${token.length} characters, starts "${token.slice(0, 11)}…"). A fine-grained token starts with "github_pat_" and is about 93 characters. Copy it again from GitHub, or create a new one.`;
+    if (r.status === 404) return `The token works, but it can't see ${DATA_REPO}. On GitHub, edit the token: Repository access → Only select repositories → ${DATA_REPO}.`;
+    if (r.status === 403) return `The token can't read ${DATA_REPO}. On GitHub, edit the token: Repository permissions → Contents → Read and write.`;
+    return `GitHub returned an error (${r.status}). Try again in a minute.`;
+  } catch {
+    return "Couldn't reach GitHub. Check the internet connection and try again.";
+  }
+}
 
 // ---------- Push notifications ----------
 
