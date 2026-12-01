@@ -15,6 +15,7 @@ const S = {
   modal: null,
   taskFreq: localStorage.getItem("taskFreq") || "all",
   taskOwner: localStorage.getItem("taskOwner") || "all",
+  todayFreq: localStorage.getItem("todayFreq") || "all",
 };
 const root = document.getElementById("root");
 let charts = [];
@@ -29,7 +30,7 @@ const greeting = () => {
 };
 
 // Consecutive days (ending today, or yesterday if today isn't finished yet) on which
-// every daily task owned by `person` was completed.
+// every daily task owned by `person` was completed (skipping counts).
 function streak(person) {
   const daily = S.tasks.filter((t) => t.active && t.every_days === 1 && t.owner === person).map((t) => t.id);
   if (!daily.length) return 0;
@@ -52,7 +53,7 @@ function weekMinutes() {
   const monday = toStr(d);
   const out = Object.fromEntries(PEOPLE.map((p) => [p, 0]));
   for (const c of S.completions) {
-    if (localDate(c.done_at) < monday || !(c.done_by in out)) continue;
+    if (c.skipped || localDate(c.done_at) < monday || !(c.done_by in out)) continue;
     out[c.done_by] += c.minutes ?? S.tasks.find((t) => t.id === c.task_id)?.est_minutes ?? 0;
   }
   return out;
@@ -151,21 +152,27 @@ function taskCard(row, { showOwner }) {
       <div class="meta">${esc(t.room)} · ${freqLabel(t.every_days)} · ~${fmtMins(t.est_minutes)}${showOwner ? ` · ${esc(t.owner)}` : ""}</div>
       <div class="when">${when}</div>
     </div>
-    <button class="primary" data-action="open-done" data-id="${t.id}">Done</button>
+    <div class="card-actions">
+      <button class="primary" data-action="open-done" data-id="${t.id}">Done</button>
+      ${status === "Due" || status === "Overdue" ? `<button class="skip" data-action="skip" data-id="${t.id}">Skip</button>` : ""}
+    </div>
   </div>`;
 }
 
 function todayView() {
   const t0 = today();
   const last = lastDoneMap();
-  const mine = S.tasks.filter((t) => t.active && (S.scope === "all" || t.owner === S.me));
+  const scoped = S.tasks.filter((t) => t.active && (S.scope === "all" || t.owner === S.me));
+  const freqs = FREQUENCIES.filter(([d]) => scoped.some((t) => t.every_days === d));
+  const inFreq = (t) => S.todayFreq === "all" || String(t?.every_days) === S.todayFreq;
+  const mine = scoped.filter(inFreq);
   const rows = mine.map((t) => ({ t, ...statusOf(t, last[t.id], t0) }));
   const overdue = rows.filter((r) => r.status === "Overdue").sort((a, b) => b.late - a.late);
   const due = rows.filter((r) => r.status === "Due");
   const soon = rows.filter((r) => r.status === "Upcoming" && r.late >= -7).sort((a, b) => b.late - a.late);
   const notStarted = rows.filter((r) => r.status === "Not started");
   const doneToday = S.completions
-    .filter((c) => localDate(c.done_at) === t0 && (S.scope === "all" || c.done_by === S.me))
+    .filter((c) => localDate(c.done_at) === t0 && (S.scope === "all" || c.done_by === S.me) && inFreq(S.tasks.find((t) => t.id === c.task_id)))
     .sort((a, b) => b.done_at.localeCompare(a.done_at));
   const name = (id) => S.tasks.find((t) => t.id === id)?.name ?? id;
   const showOwner = S.scope === "all";
@@ -180,6 +187,9 @@ function todayView() {
   const week = weekMinutes();
   const weekMax = Math.max(1, ...Object.values(week));
   const allClear = open === 0 && doneToday.length > 0;
+  const skippedN = doneToday.filter((c) => c.skipped).length;
+  const doneN = doneToday.length - skippedN;
+  const chip = (v, label) => `<button class="chip ${S.todayFreq === String(v) ? "on" : ""}" data-action="today-freq" data-v="${v}">${label}</button>`;
 
   return `
   <div class="greet">
@@ -190,22 +200,23 @@ function todayView() {
     <button class="${S.scope === "mine" ? "on" : ""}" data-action="scope" data-v="mine">My tasks</button>
     <button class="${S.scope === "all" ? "on" : ""}" data-action="scope" data-v="all">Everyone</button>
   </div>
+  <div class="chip-row">${chip("all", "All")}${freqs.map(([d, label]) => chip(d, label)).join("")}</div>
   <div class="progress-card">
     <div class="progress-head">
-      <span>${allClear ? "All clear for today 🎉" : `${doneToday.length} done · ${open} to go`}</span>
+      <span>${allClear ? "All clear for today 🎉" : `${doneN} done${skippedN ? ` · ${skippedN} skipped` : ""} · ${open} to go`}</span>
       <span class="muted small">${open ? `~${fmtMins(openMins)} left` : ""}</span>
     </div>
     <div class="progress"><div style="width:${pct}%"></div></div>
   </div>
   ${section("Overdue", overdue)}
-  ${section("Due today", due, { empty: overdue.length || allClear ? "" : `<p class="empty">Nothing due right now. Enjoy the break ☕</p>` })}
+  ${section("Due today", due, { empty: overdue.length || allClear ? "" : `<p class="empty">${S.todayFreq === "all" ? "Nothing due right now. Enjoy the break ☕" : `Nothing ${freqLabel(Number(S.todayFreq)).toLowerCase()} due right now.`}</p>` })}
   ${section("Coming up this week", soon)}
   ${doneToday.length ? `<h2>Done today <span class="count">${doneToday.length}</span></h2>
     ${doneToday.map((c) => `
       <div class="card done">
         <div class="card-main">
           <div class="title">${esc(name(c.task_id))}</div>
-          <div class="meta">${esc(c.done_by)} · ${new Date(c.done_at).toLocaleTimeString("en-IN", { hour: "numeric", minute: "2-digit" })}${c.minutes != null ? ` · ${c.minutes} min` : ""}</div>
+          <div class="meta">${c.skipped ? `Skipped – not needed today · ${esc(c.done_by)}` : `${esc(c.done_by)} · ${new Date(c.done_at).toLocaleTimeString("en-IN", { hour: "numeric", minute: "2-digit" })}${c.minutes != null ? ` · ${c.minutes} min` : ""}`}</div>
         </div>
         <button data-action="undo" data-cid="${c.id}" data-at="${c.done_at}">Undo</button>
       </div>`).join("")}` : ""}
@@ -262,7 +273,7 @@ function tasksView() {
 
 function trendsView() {
   const since = addDays(today(), -S.trendDays + 1);
-  const comps = S.completions.filter((c) => localDate(c.done_at) >= since);
+  const comps = S.completions.filter((c) => !c.skipped && localDate(c.done_at) >= since);
   const ranges = [7, 30, 90, 365];
   const head = `<div class="segmented">${ranges.map((d) => `<button class="${S.trendDays === d ? "on" : ""}" data-action="trend-range" data-v="${d}">${d === 365 ? "1 year" : `${d} days`}</button>`).join("")}</div>`;
   if (comps.length < 5) return head + `<p class="empty">Trends appear once a few tasks have been logged in this period (${comps.length} so far).</p>`;
@@ -278,7 +289,7 @@ function trendsView() {
   for (const t of S.tasks) {
     const cs = S.completions.filter((c) => c.task_id === t.id).map((c) => ({ ...c, d: localDate(c.done_at) })).sort((a, b) => a.d.localeCompare(b.d));
     for (let i = 1; i < cs.length; i++) {
-      if (cs[i].d < since) continue;
+      if (cs[i].d < since || cs[i].skipped) continue;
       const ok = diffDays(cs[i].d, cs[i - 1].d) <= t.every_days + t.grace_days;
       const p = cs[i].done_by;
       onTime[p] = onTime[p] || { ok: 0, n: 0 };
@@ -325,7 +336,7 @@ function drawCharts() {
   charts = [];
   if (S.tab !== "trends" || !window.Chart) return;
   const since = addDays(today(), -S.trendDays + 1);
-  const comps = S.completions.filter((c) => localDate(c.done_at) >= since);
+  const comps = S.completions.filter((c) => !c.skipped && localDate(c.done_at) >= since);
   if (comps.length < 5) return;
   const people = [...new Set([...PEOPLE, ...comps.map((c) => c.done_by)])];
   const colors = ["#2f6fde", "#d9822b", "#3a9a5b", "#8a63d2"];
@@ -459,7 +470,7 @@ async function addCompletion(c) {
   S.modal = null;
   render();
   await save(
-    () => updateJSON(monthFile(localDate(c.done_at)), [], (arr) => [...arr, c], `${c.done_by}: ${S.tasks.find((t) => t.id === c.task_id)?.name}`),
+    () => updateJSON(monthFile(localDate(c.done_at)), [], (arr) => [...arr, c], `${c.done_by}: ${c.skipped ? "skip " : ""}${S.tasks.find((t) => t.id === c.task_id)?.name}`),
     () => (S.completions = S.completions.filter((x) => x.id !== c.id)),
   );
 }
@@ -514,6 +525,24 @@ const actions = {
     S.taskOwner = el.dataset.v;
     localStorage.setItem("taskOwner", S.taskOwner);
     render();
+  },
+  "today-freq": (el) => {
+    S.todayFreq = el.dataset.v;
+    localStorage.setItem("todayFreq", S.todayFreq);
+    render();
+  },
+  skip: (el) => {
+    const task = S.tasks.find((t) => t.id === el.dataset.id);
+    toast(`Skipped for today: ${task.name}`);
+    addCompletion({
+      id: crypto.randomUUID(),
+      task_id: task.id,
+      done_by: S.me,
+      done_at: new Date().toISOString(),
+      minutes: 0,
+      skipped: true,
+      logged_at: new Date().toISOString(),
+    });
   },
   "trend-range": (el) => {
     S.trendDays = Number(el.dataset.v);
