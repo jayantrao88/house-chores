@@ -155,6 +155,7 @@ function taskCard(row, { showOwner }) {
     <div class="card-actions">
       <button class="primary" data-action="open-done" data-id="${t.id}">Done</button>
       ${status === "Due" || status === "Overdue" ? `<button class="skip" data-action="skip" data-id="${t.id}">Skip</button>` : ""}
+      <button class="skip" data-action="reassign" data-id="${t.id}">Reassign</button>
     </div>
   </div>`;
 }
@@ -216,7 +217,7 @@ function todayView() {
       <div class="card done">
         <div class="card-main">
           <div class="title">${esc(name(c.task_id))}</div>
-          <div class="meta">${c.skipped ? `Skipped – not needed today · ${esc(c.done_by)}` : `${esc(c.done_by)} · ${new Date(c.done_at).toLocaleTimeString("en-IN", { hour: "numeric", minute: "2-digit" })}${c.minutes != null ? ` · ${c.minutes} min` : ""}`}</div>
+          <div class="meta">${c.skipped ? `Skipped${c.reason ? `: ${esc(c.reason)}` : " – not needed today"} · ${esc(c.done_by)}` : `${esc(c.done_by)} · ${new Date(c.done_at).toLocaleTimeString("en-IN", { hour: "numeric", minute: "2-digit" })}${c.minutes != null ? ` · ${c.minutes} min` : ""}`}</div>
         </div>
         <button data-action="undo" data-cid="${c.id}" data-at="${c.done_at}">Undo</button>
       </div>`).join("")}` : ""}
@@ -410,6 +411,47 @@ function doneModal(t) {
   </div>`;
 }
 
+const SKIP_REASONS = ["Already clean", "Not used today", "Away from home", "Guests / event", "Unwell"];
+const MOVE_REASONS = ["Swapping duties", "Travelling", "Unwell", "Better fit", "Outside help will do it"];
+const reasonChips = (list) => `<div class="chips">${list.map((r) => `<button data-action="reason-chip" data-v="${esc(r)}">${esc(r)}</button>`).join("")}</div>`;
+
+function skipModal(t) {
+  return `
+  <div class="sheet">
+    <h3>Skip: ${esc(t.name)}</h3>
+    <label>Why isn't it needed today? (required)</label>
+    ${reasonChips(SKIP_REASONS)}
+    <input id="r-reason" placeholder="Type a reason or tap one above" />
+    <div class="toolbar end">
+      <button data-action="close">Cancel</button>
+      <button class="primary" data-action="save-skip" data-id="${t.id}">Skip</button>
+    </div>
+  </div>`;
+}
+
+function reassignModal(t) {
+  return `
+  <div class="sheet">
+    <h3>Reassign: ${esc(t.name)}</h3>
+    <p class="muted small">Currently: <b>${esc(t.owner)}</b>. This changes the owner from now on.</p>
+    <label>New owner</label>
+    <select id="r-owner">${OWNERS.filter((o) => o !== t.owner && o !== "Unassigned").map((o) => `<option>${esc(o)}</option>`).join("")}</select>
+    <label>Reason (required)</label>
+    ${reasonChips(MOVE_REASONS)}
+    <input id="r-reason" placeholder="Type a reason or tap one above" />
+    <div class="toolbar end">
+      <button data-action="close">Cancel</button>
+      <button class="primary" data-action="save-reassign" data-id="${t.id}">Reassign</button>
+    </div>
+  </div>`;
+}
+
+const withOwner = (t, to, reason) => ({
+  ...t,
+  owner: to,
+  owner_log: [...(t.owner_log || []), { at: new Date().toISOString(), by: S.me, from: t.owner, to, reason }],
+});
+
 function editModal(t) {
   const isNew = !t;
   t = t || { id: "", name: "", room: ROOMS[0], every_days: 7, schedule_type: "since", anchor: "", owner: "Unassigned", grace_days: 2, est_minutes: 15, notes: "" };
@@ -421,6 +463,8 @@ function editModal(t) {
     <label>Room</label><select id="e-room">${opt(ROOMS.map((r) => [r, r]), t.room)}</select>
     <label>How often</label><select id="e-every">${opt(FREQUENCIES, t.every_days)}</select>
     <label>Owner</label><select id="e-owner">${opt(OWNERS.map((o) => [o, o]), t.owner)}</select>
+    ${isNew ? "" : `<label>Reason for owner change (required if you change it)</label><input id="e-reason" />
+    ${(t.owner_log || []).length ? `<p class="muted small">${t.owner_log.slice(-5).reverse().map((l) => `${fmtDate(localDate(l.at))}: ${esc(l.from)} → ${esc(l.to)} (${esc(l.reason)}, by ${esc(l.by)})`).join("<br>")}</p>` : ""}`}
     <label>Estimated minutes</label><input id="e-min" type="number" inputmode="numeric" value="${t.est_minutes}" />
     <label>Late after (grace days)</label><input id="e-grace" type="number" inputmode="numeric" value="${t.grace_days}" />
     <label>Schedule rule</label><select id="e-type">${opt([["since", "N days after last done"], ["fixed", "Fixed calendar slots"]], t.schedule_type)}</select>
@@ -475,13 +519,13 @@ async function addCompletion(c) {
   );
 }
 
-async function saveTask(task) {
+async function saveTask(task, message = `${S.me}: update task ${task.name}`) {
   const before = S.tasks;
   S.tasks = S.tasks.some((t) => t.id === task.id) ? S.tasks.map((t) => (t.id === task.id ? task : t)) : [...S.tasks, task];
   S.modal = null;
   render();
   await save(
-    () => updateJSON("tasks.json", [], (arr) => (arr.some((t) => t.id === task.id) ? arr.map((t) => (t.id === task.id ? task : t)) : [...arr, task]), `${S.me}: update task ${task.name}`),
+    () => updateJSON("tasks.json", [], (arr) => (arr.some((t) => t.id === task.id) ? arr.map((t) => (t.id === task.id ? task : t)) : [...arr, task]), message),
     () => (S.tasks = before),
   );
 }
@@ -532,6 +576,17 @@ const actions = {
     render();
   },
   skip: (el) => {
+    S.modal = skipModal(S.tasks.find((t) => t.id === el.dataset.id));
+    render();
+  },
+  reassign: (el) => {
+    S.modal = reassignModal(S.tasks.find((t) => t.id === el.dataset.id));
+    render();
+  },
+  "reason-chip": (el) => (document.getElementById("r-reason").value = el.dataset.v),
+  "save-skip": (el) => {
+    const reason = val("r-reason")?.trim();
+    if (!reason) return alert("Add a reason for skipping.");
     const task = S.tasks.find((t) => t.id === el.dataset.id);
     toast(`Skipped for today: ${task.name}`);
     addCompletion({
@@ -541,8 +596,17 @@ const actions = {
       done_at: new Date().toISOString(),
       minutes: 0,
       skipped: true,
+      reason,
       logged_at: new Date().toISOString(),
     });
+  },
+  "save-reassign": async (el) => {
+    const reason = val("r-reason")?.trim();
+    if (!reason) return alert("Add a reason for reassigning.");
+    const task = S.tasks.find((t) => t.id === el.dataset.id);
+    const to = val("r-owner");
+    toast(`${task.name} → ${to}`);
+    await saveTask(withOwner(task, to, reason), `${S.me}: reassign ${task.name} ${task.owner} → ${to} (${reason})`);
   },
   "trend-range": (el) => {
     S.trendDays = Number(el.dataset.v);
@@ -599,7 +663,10 @@ const actions = {
     if (!name) return alert("Give the task a name.");
     const existing = S.tasks.find((t) => t.id === el.dataset.id);
     const every = Number(val("e-every"));
-    const task = {
+    const ownerChanged = existing && val("e-owner") !== existing.owner;
+    const reason = val("e-reason")?.trim();
+    if (ownerChanged && !reason) return alert("Add a reason for changing the owner.");
+    let task = {
       ...(existing || { active: true }),
       id: existing?.id || `t${Date.now()}`,
       name,
@@ -612,6 +679,7 @@ const actions = {
       anchor: val("e-anchor") || null,
       notes: val("e-notes") || "",
     };
+    if (ownerChanged) task = withOwner({ ...task, owner: existing.owner }, val("e-owner"), reason);
     const last = val("e-last");
     await saveTask(task);
     if (last) {
